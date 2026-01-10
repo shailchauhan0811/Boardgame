@@ -1,0 +1,149 @@
+name: boardgame cicd pipeline
+
+on:
+  push:
+    branches: ["main"]
+env:
+ IMAGE_NAME: shailchauhan/bankapp
+ TAG_NAME: "${{ github.sha }}"
+
+jobs:
+  compile:
+
+    runs-on: self-hosted
+    steps:
+     - uses: actions/checkout@v4
+
+     - name: compile the source code
+       run: mvn compile
+       
+  security_check:
+    runs-on: self-hosted
+    needs: compile
+    steps:
+    - uses: actions/checkout@v4
+    - name: trivy fs scan
+      run: trivy fs --format table -o boardgame-trivy-fs-report.html .
+
+    - name: gitleaks Scan
+      run: gitleaks detect source . -r gitleaks-report.json -f json
+
+  unit_test:
+    runs-on: self-hosted
+    needs: security_check
+    steps:
+      - uses: actions/checkout@v4
+      - name: run unit test cases
+        run: mvn test
+
+  sonarqube:
+    runs-on: self-hosted
+    needs: unit_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          
+      - name: sonarqube scan
+        uses: sonarsource/sonarqube-scan-action@v7
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+
+      # Check the Quality Gate status.
+      - name: SonarQube Quality Gate check
+        id: sonarqube-quality-gate-check
+        uses: sonarsource/sonarqube-quality-gate-action@v7
+        with:
+          pollingTimeoutSec: 600
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }} #OPTIONAL
+          
+  build:
+    runs-on: self-hosted
+    needs: sonarqube
+    steps:
+      - uses: actions/checkout@v4
+      - name: build the source code
+        run: mvn clean package -DskipTests
+
+      - name: update artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-jar
+          path: target/*.jar
+
+  docker_build_and_push:
+    runs-on: self-hosted
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: download artifacts 
+        uses: actions/download-artifacts@v4
+        with:
+          name: app-jar
+          path: app
+      
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: docker build and push
+        run: |
+          docker build -t IMAGE_NAME:TAG_NAME -t IMAGE_NAME:latest .
+
+  trivy_image_scan:
+    runs-on: self-hosted
+    needs: docker_build_and_push
+    steps:
+      - uses: actions/checkout@v4
+      - name: trivy docker image scan to indentify vunerlbilities 
+        run: trivy image $IMAGE_NAME:$IMAGE_TAG
+
+  deploy: 
+    runs-on: self-hosted
+    needs: trivy_image_scan
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: kube config
+        run: |
+           mkdir -p $HOME/.kube
+           echo "${{ secrets.EKS_KUBECONFIG }}" > $HOME/.kube/config
+
+      - name: Deploy to EKS
+        run: |
+          kubectl apply -f ds.yml -n dev
+          
+         
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+           
+      
+         
+      
+
+      
+   
+    
